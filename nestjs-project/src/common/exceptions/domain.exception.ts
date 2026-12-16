@@ -48,3 +48,65 @@ export class TokenReuseDetectedException extends DomainException {
     );
   }
 }
+
+export class ChannelNotFoundException extends DomainException {
+  constructor() {
+    super('CHANNEL_NOT_FOUND', 404, 'Channel not found for this user');
+  }
+}
+
+export class VideoNotFoundException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_FOUND', 404, 'Video not found');
+  }
+}
+
+export class InvalidPartNumberException extends DomainException {
+  constructor(partCount: number) {
+    super(
+      'INVALID_PART_NUMBER',
+      400,
+      `Part numbers must be between 1 and ${partCount}`,
+    );
+  }
+}
+
+export class VideoUploadIncompleteException extends DomainException {
+  constructor(missingParts: number) {
+    super(
+      'VIDEO_UPLOAD_INCOMPLETE',
+      409,
+      `Upload is incomplete: ${missingParts} part(s) missing`,
+    );
+  }
+}
+
+export class VideoUploadAlreadyCompletedException extends DomainException {
+  constructor() {
+    super(
+      'VIDEO_UPLOAD_ALREADY_COMPLETED',
+      409,
+      'Upload has already been completed',
+    );
+  }
+}
+
+export class VideoUploadExpiredException extends DomainException {
+  constructor() {
+    super(
+      'VIDEO_UPLOAD_EXPIRED',
+      410,
+      'Upload no longer exists in storage — start a new one',
+    );
+  }
+}
+
+export class ProcessingQueueUnavailableException extends DomainException {
+  constructor() {
+    super(
+      'PROCESSING_QUEUE_UNAVAILABLE',
+      503,
+      'Processing queue is unavailable — try to complete the upload again',
+    );
+  }
+}

@@ -37,3 +37,21 @@ describe('envValidationSchema — SWAGGER_ENABLED', () => {
     expect(value.SWAGGER_ENABLED).toBe('false');
   });
 });
+
+describe('envValidationSchema — storage and queue', () => {
+  it('should default to the Docker Compose service names', () => {
+    const { value, error } = validate({});
+    expect(error).toBeUndefined();
+    expect(value).toMatchObject({
+      S3_ENDPOINT: 'http://storage:9000',
+      S3_BUCKET: 'streamtube-media',
+      REDIS_HOST: 'redis',
+      REDIS_PORT: 6379,
+    });
+  });
+
+  it('should reject an S3_ENDPOINT that is not a URL', () => {
+    const { error } = validate({ S3_ENDPOINT: 'storage' });
+    expect(error!.message).toContain('S3_ENDPOINT');
+  });
+});
