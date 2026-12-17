@@ -118,3 +118,68 @@ Content-Type: {{contentType}}
   "token": "{{resetToken}}",
   "new_password": "new-password123"
 }
+
+
+###
+# ─────────────────────────────────────────────
+# VÍDEOS
+# ─────────────────────────────────────────────
+
+# Para enviar um arquivo real, use scripts/upload-video.mjs: ele lê o arquivo em partes.
+# A variável @slug é preenchida com a resposta da requisição 10.
+@slug = {{startUpload.response.body.$.slug}}
+
+### 10. Iniciar upload — cria o rascunho e abre o envio em partes
+# @name startUpload
+POST {{baseUrl}}/videos
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "file_name": "ferias.mp4",
+  "file_size": 1048576,
+  "content_type": "video/mp4",
+  "title": "Minhas férias"
+}
+
+
+### 11. Obter URLs assinadas das partes — cada parte é enviada com PUT para a sua URL
+POST {{baseUrl}}/videos/{{slug}}/upload/part-urls
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "part_numbers": [1]
+}
+
+
+### 12. Ver partes já recebidas (para retomar o envio)
+GET {{baseUrl}}/videos/{{slug}}/upload
+Authorization: Bearer {{accessToken}}
+
+
+### 13. Concluir upload — coloca o vídeo na fila de processamento
+POST {{baseUrl}}/videos/{{slug}}/upload/complete
+Authorization: Bearer {{accessToken}}
+
+
+### 14. Acompanhar o status (só o dono)
+GET {{baseUrl}}/videos/{{slug}}/status
+Authorization: Bearer {{accessToken}}
+
+
+### 15. Dados do vídeo pela URL única (público, só depois de pronto)
+GET {{baseUrl}}/videos/{{slug}}
+
+
+### 16. Reproduzir um trecho (responde 302 e o storage responde 206)
+GET {{baseUrl}}/videos/{{slug}}/stream
+Range: bytes=0-1023
+
+
+### 17. Baixar o vídeo original
+GET {{baseUrl}}/videos/{{slug}}/download
+
+
+### 18. Thumbnail
+GET {{baseUrl}}/videos/{{slug}}/thumbnail

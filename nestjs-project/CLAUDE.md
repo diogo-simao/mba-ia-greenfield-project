@@ -13,6 +13,11 @@ docker compose ps   # all services must show status "running"
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **Redis:** `docker compose exec redis redis-cli ping` — expect `PONG`
+- **Object storage:** `docker compose exec storage curl -fsS http://localhost:9000/minio/health/ready` — expect exit code 0
+- **Video worker:** `docker compose logs video-worker` — expect `Nest application context successfully started`. Before the first `npm install` it only waits
+
+`storage-init` creates the bucket and exits: `Exited (0)` is its normal state.
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -33,7 +38,14 @@ docker compose exec nestjs-api npm run start:dev
 
 Services:
 - `nestjs-api` — NestJS API, port `3000`
+- `video-worker` — same image and code as the API, entry point `src/worker.ts`, no HTTP port; consumes the queue and runs FFmpeg
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `redis` — Redis 7 for the BullMQ queue, reachable only inside the Compose network
+- `storage` — S3-compatible storage (MinIO community fork), API port `9000`, console port `9001`
+- `storage-init` — creates the private bucket `streamtube-media` and exits
+- `mailpit` — SMTP port `1025`, web UI port `8025`
+
+Published ports can be changed in `.env` (`API_HOST_PORT`, `STORAGE_HOST_PORT`, ...; see `.env.example`). When changing `STORAGE_HOST_PORT`, change `S3_PUBLIC_ENDPOINT` too.
 
 All verification and teardown commands run on the **host machine**:
 
@@ -62,6 +74,7 @@ docker compose down
 npm run start:dev                        # Dev server with hot-reload
 npm run build                            # Compile to dist/
 npm run start:prod                       # Run compiled build
+npm run start:worker                     # Run the compiled video worker
 
 npm test                                 # Unit tests
 npm run test:watch                       # Unit tests in watch mode
@@ -84,7 +97,7 @@ curl http://localhost:3000
 
 ### Test execution
 
-Integration and e2e suites share a single test database. They **must** be run with `--runInBand`:
+Integration and e2e suites share a single test database. They **must** run one at a time. Both Jest configs set `maxWorkers: 1`, so `--runInBand` is optional:
 
 ```bash
 docker compose exec nestjs-api npm test -- --runInBand
@@ -119,7 +132,7 @@ Conventions for **how to write** each kind of test (mocking patterns, AAA struct
 
 These settings are required in `package.json` (jest config) and `test/jest-e2e.json` for the project's tests to work correctly:
 
-- `setupFiles: ["dotenv/config"]` — without this, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS.
+- `setupFiles: ["dotenv/config", ".../src/test/setup-env.ts"]` — the second file points the signed URLs to a host that the tests can reach and gives the tests their own queue prefix, so that the `video-worker` container does not take their jobs. As for the first one: without this, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS.
 - `testRegex: '.*\\.(spec|integration-spec)\\.ts$'` — covers both unit (`*.spec.ts`) and integration (`*.integration-spec.ts`) suffixes.
 
 Do not add new test-file suffixes; if a new test type is needed, update the regex deliberately.
@@ -148,6 +161,31 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
+
+## Videos Module
+
+Source in `src/videos/`, with `src/storage/` (S3 client) and `src/queue/` (Redis connection). `VideosModule` is loaded by the API; `VideosWorkerModule` is loaded only by the worker (`src/worker.module.ts`). Plan and contracts: `docs/phases/phase-03-videos/phase-03-videos.md`.
+
+| Endpoint | Access | Purpose |
+|---|---|---|
+| `POST /videos` | Authenticated | Registers the draft and opens the multipart upload |
+| `GET /videos/:slug/upload` | Owner | Parts already received, to resume |
+| `POST /videos/:slug/upload/part-urls` | Owner | Signed URLs for up to 50 parts |
+| `POST /videos/:slug/upload/complete` | Owner | Checks the parts and enqueues the processing |
+| `GET /videos/:slug/status` | Owner | Status, failure reason, duration and metadata |
+| `GET /videos/:slug` | Public, `ready` only | Video data |
+| `GET /videos/:slug/stream`, `/download`, `/thumbnail` | Public, `ready` only | `302` to a signed storage URL |
+
+Rules to keep:
+
+- **No video byte passes through the API.** Uploads and downloads use signed URLs. Never add a body parser or a proxy for the file.
+- **Status:** `draft` → `processing` → `ready` or `error`, always with a conditional update (`WHERE status = ...`).
+- **Every step can be repeated.** There is no transaction between database, storage and queue: `complete` can be called again, the job uses the video id as `jobId`, and the worker enqueues again the videos in `processing` when it starts.
+- **Signed URLs are credentials.** Do not log them; `MediaInspectorService` removes them from FFmpeg errors.
+- **Uploaded files are not trusted.** FFmpeg only opens the containers in `ALLOWED_DEMUXERS`; a new accepted type goes both there and in `ACCEPTED_CONTENT_TYPES`.
+- Constants (size limit, part size, expirations, retries) live in `src/videos/videos.constants.ts`.
+
+`scripts/upload-video.mjs` uploads a real file through the API, as a client would, and can resume it.
 
 ## Code Conventions
 
