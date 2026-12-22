@@ -4,23 +4,58 @@ services:
       context: .
       dockerfile: Dockerfile.dev
     ports:
-      - 3000:3000
+      - "${HOST_BIND:-0.0.0.0}:${API_HOST_PORT:-3000}:3000"
     volumes:
       - .:/home/node/app
+    mem_limit: 2g
     depends_on:
       db:
         condition: service_healthy
       mailpit:
         condition: service_started
+      redis:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+
+  # Same image and code as the API, without HTTP: consumes the queue and runs FFmpeg.
+  video-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    # The dependencies live in the mounted folder: on the first run, waits for
+    # `npm install`, which writes this file when it finishes.
+    command:
+      - sh
+      - -c
+      - |
+        until [ -f node_modules/.package-lock.json ]; do
+          echo "video-worker: waiting for npm install"
+          sleep 5
+        done
+        exec npm run start:worker:dev
+    volumes:
+      - .:/home/node/app
+    init: true
+    mem_limit: 1g
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
 
   db:
     image: postgres:17
     ports:
-      - "5432:5432"
+      - "${HOST_BIND:-0.0.0.0}:${DB_HOST_PORT:-5432}:5432"
     environment:
       - POSTGRES_USER=streamtube
       - POSTGRES_PASSWORD=streamtube
       - POSTGRES_DB=streamtube
+    mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U streamtube"]
       interval: 5s
@@ -30,7 +65,60 @@ services:
   mailpit:
     image: axllent/mailpit
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "${HOST_BIND:-0.0.0.0}:${MAIL_SMTP_HOST_PORT:-1025}:1025"
+      - "${HOST_BIND:-0.0.0.0}:${MAIL_UI_HOST_PORT:-8025}:8025"
+    mem_limit: 128m
 
+  redis:
+    image: redis:7-alpine
+    # A queue cannot lose keys: persistence on, eviction off.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
+  # Community fork of MinIO: the official image is no longer published
+  # (see TD-03 in docs/decisions/technical-decisions-phase-03-videos.md).
+  storage:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    ports:
+      - "${HOST_BIND:-127.0.0.1}:${STORAGE_HOST_PORT:-9000}:9000"
+      - "${HOST_BIND:-127.0.0.1}:${STORAGE_CONSOLE_HOST_PORT:-9001}:9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-streamtube}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-streamtube-secret}
+      # Unfinished uploads can be resumed for 7 days, then their parts are removed.
+      MINIO_API_STALE_UPLOADS_EXPIRY: 168h
+    volumes:
+      - storage-data:/data
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Runs once and exits: creates the private bucket.
+  storage-init:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - mc alias set local http://storage:9000 "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" && mc mb --ignore-existing "local/$$S3_BUCKET"
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-streamtube}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-streamtube-secret}
+      S3_BUCKET: ${S3_BUCKET:-streamtube-media}
+    mem_limit: 128m
+    depends_on:
+      storage:
+        condition: service_healthy
+
+volumes:
+  redis-data:
+  storage-data:
